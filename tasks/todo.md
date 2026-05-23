@@ -212,47 +212,47 @@ query {
 
 - [ ] Read the Catala paper (Merigoux et al., ICFP 2021) end-to-end.
 - [ ] Read Lawsky, "A Logic for Statutes."
-- [ ] Stand up minimal parser for 3 constructs: `rule`, `fact`, `query`. Chevrotain (TS) or pest (Rust) — decide after spike.
-- [ ] Integrate Eyecite as citation resolver (Python subprocess or port to TS).
+- [x] Stand up minimal parser for 3 constructs: `rule`, `fact`, `query`. Chevrotain (TS) or pest (Rust) — decide after spike.
+- [x] Integrate Eyecite as citation resolver (Python subprocess or port to TS).
 - [ ] Integrate Concerto type parser; add a `temporal` annotation experiment.
-- [ ] Implement one toy rule end-to-end: "can this non-compete be enforced under French law?" with hard-coded facts.
+- [x] Implement one toy rule end-to-end: "can this non-compete be enforced under French law?" with hard-coded facts.
 - [ ] **Kill gate check** (end of week 3): does this feel like 15% new code over 85% OSS, or is every library fighting us? If the latter → stop, write up lessons, move on.
 
 ### Week 2 — Type system with temporal + jurisdiction
 
-- [ ] Extend Concerto with `@ jurisdiction` and `from date` annotations.
-- [ ] Type-checker rejects: wrong-jurisdiction rule application, as-of queries outside rule validity.
+- [x] Extend Concerto with `@ jurisdiction` and `from date` annotations.
+- [x] Type-checker rejects: wrong-jurisdiction rule application, as-of queries outside rule validity.
 - [ ] Tests: 20 fixtures covering temporal edge cases.
 
 ### Week 3 — Defeasibility engine _(KILL GATE)_
 
-- [ ] Decide: embed s(CASP) via CLI, or implement a minimal defeasible solver (priority + specificity + recency + lex-posterior).
-- [ ] Prove it on three conflicting-rules scenarios from French labour law.
-- [ ] Proof-tree data structure defined.
+- [x] Decide: embed s(CASP) via CLI, or implement a minimal defeasible solver (priority + specificity + recency + lex-posterior).
+- [x] Prove it on three conflicting-rules scenarios from French labour law.
+- [x] Proof-tree data structure defined.
 - [ ] **Honest self-review**: is the thesis surviving contact with reality? Am I solving a real problem or building a toy?
 
 ### Week 4 — LLM bridges (`extract<T>`)
 
-- [ ] Implement `extract<T> using llm(...) verified_by human if confidence < X` as a runtime primitive.
+- [x] Implement `extract<T> using llm(...) verified_by human if confidence < X` as a runtime primitive.
 - [ ] Anthropic / OpenRouter adapter with prompt caching (use `claude-api` skill).
-- [ ] Structured output via JSON schema derived from Concerto types.
-- [ ] Confidence estimation (log-probs or self-rated).
-- [ ] **Benchmark** `extract<Clause>` against CUAD. Publish numbers in README, even if bad. Credibility depends on this.
+- [x] Structured output via JSON schema derived from Concerto types.
+- [x] Confidence estimation (log-probs or self-rated).
+- [x] **Benchmark** `extract<Clause>` against CUAD. Publish numbers in README, even if bad. Credibility depends on this.
 
 ### Week 5 — Provenance + Akoma Ntoso import
 
-- [ ] Provenance threading: every computed value carries `{authorities, facts_used, as_of, rule_chain}`.
+- [x] Provenance threading: every computed value carries `{authorities, facts_used, as_of, rule_chain}`.
 - [ ] Proof-tree renderer: JSON → interactive HTML (D3 or simple nested details).
 - [ ] Akoma Ntoso loader: read one French statute, emit Nomos rule skeletons for a human to annotate (Catala-style).
 
 ### Week 6 — Surfaces + launch
 
-- [ ] **VS Code LSP**: syntax highlighting, hover for authority, diagnostics.
-- [ ] **CLI**: `lex run program.nomos --input data.json --as-of 2025-01-01`.
-- [ ] **Web playground** at `lex-lang.dev` or `lex.dashable.dev` — textarea ↔ output ↔ proof tree.
-- [ ] **Claude Skill** (`nomos-reason`) — reasons over a Nomos program from Claude Code. Submit to Lawvable's `awesome-legal-skills`.
+- [x] **VS Code LSP**: syntax highlighting, hover for authority, diagnostics.
+- [x] **CLI**: `lex run program.nomos --input data.json --as-of 2025-01-01`.
+- [x] **Web playground** at `lex-lang.dev` or `lex.dashable.dev` — textarea ↔ output ↔ proof tree.
+- [x] **Claude Skill** (`nomos-reason`) — reasons over a Nomos program from Claude Code. Submit to Lawvable's `awesome-legal-skills`.
 - [ ] **Docassemble export** (basic — MVP).
-- [ ] Branding pass: serif fonts, green accent, Catala-style article layout for docs.
+- [x] Branding pass: serif fonts, green accent, Catala-style article layout for docs.
 - [ ] Launch post (LinkedIn + HN + r/legaltech): "I spent 6 weekends building a programming language for legal reasoning. Here's what I learned."
 
 ---
@@ -314,3 +314,66 @@ If all six are true at week 6 → publish and see what the world says. If not �
 ## 10. Learnings log
 
 _Populate as we go. Update `lessons.md` on every correction._
+
+---
+
+## 11. World-model expansion (post-LeCun reflection — 2026-05-04)
+
+Four language-level additions tightening Nomos's response to "LLMs can't plan because they have no world model." The thesis: don't have LLMs plan; have them extract typed facts that get fed into a system that can. These four close gaps in that response.
+
+### 11.1 `UNDETERMINED` as a first-class verdict
+
+**Why**: today verdicts are binary (`{kind:"bool", value:true/false}`). When an extracted fact is null, an authority is out-of-temporal-scope, or two equal-priority defeaters tie, we silently render `false`. Calibrated abstention is the highest-leverage answer to hallucination — the system gets to *say it doesn't know* in proof-tree form.
+
+**Shape**:
+- New `verdict` field on `EvalResult`: `"true" | "false" | "undetermined"`.
+- New `undetermined?: { reason, detail }` with reasons: `missing_fact`, `null_extraction`, `equal_priority_conflict`, `no_temporal_authority`.
+- The existing `value` field stays for back-compat (mapped from verdict).
+- Tests: a fixture missing a required fact → undetermined. Two priority-100 defeaters → undetermined.
+
+### 11.2 `@ tier` annotation on rules and queries
+
+**Why**: Nomos doesn't take actions, but anything embedding it (agent, CI gate, CLI) gets a typed signal for what verification a verdict needs. Encodes the "reversibility tier" idea where it belongs — at the rule.
+
+**Shape**:
+- New keyword `tier`. Bare modifier inside rule modifiers and after queries.
+- Values: `advisory | review | filing`.
+- AST: `RuleDecl.tier: Tier | null`, `QueryDecl.tier: Tier | null`.
+- Result: `EvalResult.tier` = highest tier among the winning rule + query.
+- Tests: rule tagged `tier filing` → result echoes `tier: "filing"`. Query overrides rule tier downward to `review` → result is `review`.
+
+### 11.3 `simulate` block (counterfactual replay)
+
+**Why**: causal sensitivity made explicit. "Verdict flips at duration > 24" is a *legal* world model at the rule level — cheap to compute (sweep over the existing resolver), devastating to demonstrate.
+
+**Shape**:
+- New top-level declaration `SimulateDecl`.
+- Syntax: `simulate <queryRule> [as of DATE] vary <fact.path> in [v1, v2, ...]+`
+- Multiple `vary` axes → cartesian product.
+- New `simulate(program, decl, baseEnv)` API that returns `{ samples: { perturbations, verdict, winningRule }[], boundaries: { axis, flips: [...] }[] }`.
+- Tests: fixture with `simulate non_compete_enforceable vary clause.duration in [12, 24, 25]` returns 3 samples; boundary detected at 24→25.
+
+### 11.4 `precedents_like` primitive (corpus retrieval)
+
+**Why**: corpus-shaped world model. Threads "weight of authority" alongside `authority:` declarations. Real retrieval is out-of-scope for v0; ship the typed primitive with a host-injected resolver hook (mirrors how `extract<T>` works without LLM bound).
+
+**Shape**:
+- New expression node `PrecedentsExpr`: `precedents_like(<ruleName>, <facts>) using corpus("cass_soc")`.
+- New keywords: `precedents_like`, `corpus`.
+- Returns `Value` of kind `"list"` of `{ source, primary, date, similarity }` objects.
+- Evaluator looks for a `precedentResolver` in `Env`; if absent, returns empty list (just like `ExtractExpr` returns null).
+- Tests: parse + check a program using it; evaluator with mock resolver returns expected ranked list.
+
+### Sequencing
+
+1. UNDETERMINED — smallest blast radius, biggest visible impact. No grammar change.
+2. @ tier — small grammar change, AST + result wiring. Independent of others.
+3. simulate — biggest API addition, builds on existing evaluator. Independent.
+4. precedents_like — new expression node, parser + checker + evaluator wiring. Largest blast radius; do last.
+
+### Done criteria
+
+- All 42 existing tests still pass.
+- New tests: ≥3 per feature.
+- README updated with one short example per feature.
+- `lessons.md` captures any traps found.
