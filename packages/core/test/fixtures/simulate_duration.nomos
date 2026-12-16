@@ -1,0 +1,24 @@
+// Counterfactual replay over the duration axis of the French non-compete.
+// We expect the verdict to flip somewhere between 24 (max allowed) and 25.
+
+type Clause {
+  duration: Float
+  scope: Geography
+  compensation_pct: Float
+}
+
+type Geography {
+  reasonable: Boolean
+}
+
+predicate is_reasonable(g: Geography) = g.reasonable
+
+rule non_compete_enforceable @ FR from 2016-08-10 priority 50 {
+  requires clause.duration <= 24
+  requires clause.scope is is_reasonable
+  requires clause.compensation_pct >= 0.30
+  authority: code_du_travail.art("L1121-1")
+}
+
+simulate non_compete_enforceable as of 2026-04-18
+  vary clause.duration in [12, 18, 24, 25, 30]

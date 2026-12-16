@@ -1,0 +1,16 @@
+// Two-axis sweep: duration × compensation. Boundaries should be detected
+// independently along each axis (Cartesian product = 6 samples).
+
+type Clause {
+  duration: Float
+  compensation_pct: Float
+}
+
+rule non_compete_enforceable @ FR from 2016-08-10 priority 50 {
+  requires clause.duration <= 24
+  requires clause.compensation_pct >= 0.30
+}
+
+simulate non_compete_enforceable as of 2026-04-18
+  vary clause.duration in [18, 24, 30]
+  vary clause.compensation_pct in [0.20, 0.40]

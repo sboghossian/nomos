@@ -10,6 +10,53 @@ Honest wins and losses. Build log is public at
 
 ---
 
+## [0.1.2] — 2026-05-04
+
+World-model expansion. Four language-level features tightening Nomos's
+response to "LLMs can't plan because they have no world model" — calibrated
+abstention, action tiers, counterfactual replay, and a corpus retrieval
+primitive. No breaking changes; existing programs and consumers keep working.
+
+### Added
+
+- **`UNDETERMINED` verdict** — `EvalResult.verdict` is now `"true" | "false"
+  | "undetermined"`. The resolver abstains with a structured reason
+  (`missing_fact`, `null_extraction`, `equal_priority_conflict`,
+  `no_temporal_authority`) and lists the implicated names. `value` field is
+  preserved for back-compat (undetermined maps to bool false).
+- **Action tier** — `tier advisory | review | filing` modifier on rules
+  and queries. Composes by max. Surfaces on `EvalResult.tier` (defaults to
+  `"advisory"`). Embedding hosts use this to decide what level of human
+  verification a verdict needs.
+- **`simulate` block** — top-level `simulate <rule> [as of DATE] vary
+  <fact.path> in [v1, v2, …]+`. Cartesian product over axes. New
+  `simulate(program, decl, baseEnv)` API returns per-sample verdicts and
+  detected decision boundaries (verdict flips between adjacent values on a
+  single axis).
+- **`precedents_like` primitive** — `precedents_like(<rule>, <facts>) using
+  corpus("name")` expression. Host injects a `PrecedentResolver` via
+  `Env.precedentResolver`; without one, evaluates to an empty list (mirrors
+  `extract<T>` without an LLM bound). Returns ranked
+  `{source, primary, date, similarity}` records.
+- **15 new Vitest specs** across `undetermined.test.ts`, `tier.test.ts`,
+  `simulate.test.ts`, `precedents.test.ts`. Total: 57 passing.
+- **CLI**: `nomos run` renders the new verdict (TRUE/FALSE/UNDETERMINED),
+  the action tier, and the abstention reason + implicates when applicable.
+  New `nomos simulate <file>` subcommand runs every `simulate` block in a
+  program and prints the sample matrix + decision boundaries.
+- **Playground**: tier badge in the verdict card, dedicated UNDETERMINED
+  block with reason / detail / implicates, and a counterfactual-replay
+  panel that auto-runs every `simulate` block in the open program — a
+  sample table per block with adjacent verdict flips listed below.
+
+### Changed
+
+- `EvalResult` gains required `verdict` and required `tier` fields. No
+  consumers of `value`/`winningRule`/`traces` are affected.
+- Pretty-printer renders `tier`, `simulate`, and `precedents_like` nodes.
+
+---
+
 ## [0.1.1] — 2026-04-21
 
 Drop-in patch. No breaking changes.

@@ -1,0 +1,15 @@
+// A high-stakes rule tagged for filing-level escalation. The query carries
+// no tier override, so the result should echo the rule's tier.
+
+type Filing {
+  facts_complete: Boolean
+  jurisdiction_match: Boolean
+}
+
+rule motion_to_dismiss @ US from 2020-01-01 tier filing {
+  requires filing.facts_complete
+  requires filing.jurisdiction_match
+  authority: frcp.art("12(b)(6)")
+}
+
+query motion_to_dismiss as of 2026-04-18

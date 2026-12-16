@@ -34,16 +34,32 @@ function printDecl(d: Declaration): string[] {
         `Fact ${d.name}${d.typeAnnotation ? `: ${printType(d.typeAnnotation)}` : ""}`,
         ...indent([`= ${printExpr(d.value)}`]),
       ];
-    case "QueryDecl":
+    case "QueryDecl": {
+      const annot: string[] = [];
+      if (d.asOf) annot.push(`as of ${d.asOf}`);
+      if (d.tier) annot.push(`tier ${d.tier}`);
       return [
-        `Query${d.asOf ? ` (as of ${d.asOf})` : ""}`,
+        `Query${annot.length ? ` (${annot.join(", ")})` : ""}`,
         ...indent([printExpr(d.expression)]),
       ];
+    }
     case "PredicateDecl":
       return [
         `Predicate ${d.name}(${d.param}${d.paramType ? `: ${printType(d.paramType)}` : ""})`,
         ...indent([`= ${printExpr(d.body)}`]),
       ];
+    case "SimulateDecl": {
+      const head = `Simulate ${d.target}${d.asOf ? ` (as of ${d.asOf})` : ""}`;
+      const lines = [head];
+      for (const axis of d.axes) {
+        lines.push(
+          ...indent([
+            `vary ${axis.path.join(".")} in [${axis.values.map(printExpr).join(", ")}]`,
+          ]),
+        );
+      }
+      return lines;
+    }
   }
 }
 
@@ -61,6 +77,7 @@ function printRuleDecl(d: RuleDecl): string[] {
   if (d.from) mods.push(`from ${d.from}`);
   if (d.priority !== 0) mods.push(`priority ${d.priority}`);
   if (d.defeats.length > 0) mods.push(`defeats ${d.defeats.join(", ")}`);
+  if (d.tier) mods.push(`tier ${d.tier}`);
 
   const out = [`Rule ${d.name}${mods.length ? ` [${mods.join(" · ")}]` : ""}`];
   if (d.when) {
@@ -112,6 +129,10 @@ function printExpr(e: Expression): string {
       return `${e.op}${printExpr(e.operand)}`;
     case "IsExpr":
       return `${printExpr(e.subject)} is ${e.predicate}`;
+    case "PrecedentsExpr":
+      return `precedents_like(${e.ruleName}, ${printExpr(e.facts)})${
+        e.corpus !== null ? ` using corpus("${e.corpus}")` : ""
+      }`;
     case "ExtractExpr": {
       const parts = [
         `extract<${printType(e.targetType)}>(${printExpr(e.source)}${

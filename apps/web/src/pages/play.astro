@@ -144,8 +144,18 @@ const scenarios = [
       <div class="grid lg:grid-cols-[1fr_1.4fr] gap-10">
         <!-- Verdict card -->
         <div>
-          <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-mute">Verdict</span>
+          <div class="flex items-baseline justify-between">
+            <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-mute">Verdict</span>
+            <span id="tier-badge" class="hidden font-mono text-[11px] uppercase tracking-[0.14em] px-2 py-0.5 border">—</span>
+          </div>
           <div id="verdict" class="mt-3 font-serif text-5xl md:text-6xl" style="font-weight:500">—</div>
+
+          <div id="undetermined" class="mt-3 hidden border-l-2 border-yellow-700 pl-3">
+            <p id="undet-reason" class="font-mono text-[11px] uppercase tracking-[0.14em] text-yellow-700">—</p>
+            <p id="undet-detail" class="mt-1 text-[13px] text-ink font-serif italic">—</p>
+            <p id="undet-implicates" class="mt-1 font-mono text-[12px] text-mute">—</p>
+          </div>
+
           <div class="mt-3 space-y-1.5 text-[15px]">
             <div><span class="font-mono text-[11px] uppercase tracking-[0.14em] text-mute">winning rule</span> <span id="winning" class="ml-2 font-mono text-accent">—</span></div>
             <div><span class="font-mono text-[11px] uppercase tracking-[0.14em] text-mute">defeated</span>     <span id="defeated" class="ml-2 font-mono text-yellow-700">—</span></div>
@@ -196,12 +206,23 @@ const scenarios = [
     </div>
   </section>
 
+  <!-- ─────────── Simulate (counterfactual replay) ─────────── -->
+  <section id="simulate-section" class="rule-top bg-paper hidden">
+    <div class="max-w-wide mx-auto px-6 md:px-10 py-10">
+      <div class="flex items-baseline justify-between mb-4">
+        <h2 class="font-serif text-2xl">Counterfactual replay</h2>
+        <span id="simulate-meta" class="font-mono text-[11px] uppercase tracking-[0.14em] text-mute">—</span>
+      </div>
+      <div id="simulate-list" class="space-y-8"></div>
+    </div>
+  </section>
+
   <Footer edit="apps/web/src/pages/play.astro" />
 </Layout>
 
 <!-- ─────────── Runtime ─────────── -->
 <script>
-  import { parse, check, evaluate, envFromJson } from '@nomos/core';
+  import { parse, check, evaluate, envFromJson, simulate } from '@nomos/core';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
     document.getElementById(id) as T;
@@ -226,6 +247,11 @@ const scenarios = [
       : 'https://nomos-api.dashable.dev';
 
   const verdictEl = $('verdict');
+  const tierBadgeEl = $('tier-badge');
+  const undetBox = $('undetermined');
+  const undetReason = $('undet-reason');
+  const undetDetail = $('undet-detail');
+  const undetImplicates = $('undet-implicates');
   const winningEl = $('winning');
   const defeatedEl = $('defeated');
   const asofEl = $('asof');
@@ -233,6 +259,9 @@ const scenarios = [
   const proofEl = $('proof');
   const diagBox = $('diagnostics');
   const diagList = $('diag-list');
+  const simulateSection = $('simulate-section');
+  const simulateMeta = $('simulate-meta');
+  const simulateList = $('simulate-list');
 
   // ─── Scenarios ──────────────────────────────────────────────────────────
   const scenarioBtns = document.querySelectorAll<HTMLButtonElement>('.scenario-btn');
@@ -399,6 +428,7 @@ const scenarios = [
     const result = evaluate(parsed.ast, q, env);
     renderVerdict(result, q);
     renderExtracted(env, extractedMeta);
+    runSimulates(parsed.ast, env);
     showDiagnostics(diagnostics);
   }
 
@@ -464,10 +494,56 @@ const scenarios = [
   }
 
   function renderVerdict(r: any, q: any) {
-    const verdictText =
-      r.value.kind === 'bool' ? (r.value.value ? 'ENFORCEABLE' : 'NOT ENFORCEABLE') : String(r.value.value);
+    let verdictText: string;
+    let verdictColor: string;
+    switch (r.verdict) {
+      case 'true':
+        verdictText = 'ENFORCEABLE';
+        verdictColor = '#2D5016';
+        break;
+      case 'false':
+        verdictText = 'NOT ENFORCEABLE';
+        verdictColor = '#8B1A1A';
+        break;
+      case 'undetermined':
+        verdictText = 'UNDETERMINED';
+        verdictColor = '#8B6914'; // legal-pad amber
+        break;
+      default:
+        verdictText = '—';
+        verdictColor = '';
+    }
     verdictEl.textContent = verdictText;
-    verdictEl.style.color = r.value.kind === 'bool' && r.value.value ? '#2D5016' : '#8B1A1A';
+    verdictEl.style.color = verdictColor;
+
+    // Tier badge — the embedding-host signal for verification level.
+    if (r.tier) {
+      tierBadgeEl.classList.remove('hidden');
+      tierBadgeEl.textContent = 'tier · ' + r.tier;
+      const tone =
+        r.tier === 'filing'
+          ? 'border-red-700 text-red-700'
+          : r.tier === 'review'
+            ? 'border-yellow-700 text-yellow-700'
+            : 'border-mute text-mute';
+      tierBadgeEl.className =
+        'font-mono text-[11px] uppercase tracking-[0.14em] px-2 py-0.5 border ' + tone;
+    } else {
+      tierBadgeEl.classList.add('hidden');
+    }
+
+    // UNDETERMINED detail block
+    if (r.undetermined) {
+      undetBox.classList.remove('hidden');
+      undetReason.textContent = r.undetermined.reason.replace(/_/g, ' ');
+      undetDetail.textContent = r.undetermined.detail;
+      undetImplicates.textContent =
+        r.undetermined.implicates.length
+          ? 'implicates: ' + r.undetermined.implicates.join(', ')
+          : '';
+    } else {
+      undetBox.classList.add('hidden');
+    }
 
     winningEl.textContent = r.winningRule ?? '—';
     defeatedEl.textContent = r.defeatedRules.length ? r.defeatedRules.join(', ') : '—';
@@ -588,11 +664,164 @@ const scenarios = [
   function resetVerdict() {
     verdictEl.textContent = '—';
     verdictEl.style.color = '';
+    tierBadgeEl.classList.add('hidden');
+    undetBox.classList.add('hidden');
     winningEl.textContent = '—';
     defeatedEl.textContent = '—';
     asofEl.textContent = '—';
     authoritiesEl.innerHTML = '';
     proofEl.innerHTML = '';
+    simulateSection.classList.add('hidden');
+    simulateList.innerHTML = '';
+  }
+
+  // ─── Simulate (counterfactual replay) ─────────────────────────────────
+  // Runs every `simulate` block in the current program against the active
+  // base env. One card per block: a sample table + the detected boundaries.
+  function runSimulates(ast: any, baseEnv: any) {
+    const sims = ast.declarations.filter((d: any) => d.kind === 'SimulateDecl');
+    if (sims.length === 0) {
+      simulateSection.classList.add('hidden');
+      simulateList.innerHTML = '';
+      return;
+    }
+    simulateSection.classList.remove('hidden');
+    simulateList.innerHTML = '';
+
+    let totalSamples = 0;
+    let totalBoundaries = 0;
+
+    for (const decl of sims) {
+      const result = simulate(ast, decl, baseEnv);
+      totalSamples += result.samples.length;
+      totalBoundaries += result.boundaries.length;
+      simulateList.appendChild(renderSimulateCard(result));
+    }
+    simulateMeta.textContent =
+      `${sims.length} block${sims.length > 1 ? 's' : ''}  ·  ` +
+      `${totalSamples} sample${totalSamples > 1 ? 's' : ''}  ·  ` +
+      `${totalBoundaries} boundar${totalBoundaries === 1 ? 'y' : 'ies'}`;
+  }
+
+  function renderSimulateCard(r: any): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'border border-rule p-5 bg-white';
+
+    // Header
+    const head = document.createElement('div');
+    head.className = 'flex items-baseline justify-between mb-3';
+    const title = document.createElement('div');
+    title.className = 'font-serif text-xl';
+    title.textContent = r.target;
+    const meta = document.createElement('div');
+    meta.className = 'font-mono text-[11px] uppercase tracking-[0.14em] text-mute';
+    meta.textContent =
+      'as of ' + r.asOf + '  ·  ' +
+      r.samples.length + ' samples  ·  ' +
+      r.boundaries.length + ' boundaries';
+    head.append(title, meta);
+    card.appendChild(head);
+
+    // Axes line
+    const axes = document.createElement('div');
+    axes.className = 'font-mono text-[12px] text-sub mb-3';
+    axes.textContent =
+      'vary  ' + r.axes.map((a: any) => a.path.join('.')).join('  ×  ');
+    card.appendChild(axes);
+
+    // Sample table
+    const table = document.createElement('table');
+    table.className = 'w-full text-[12px] font-mono border-collapse';
+    const thead = document.createElement('thead');
+    thead.className = 'text-mute text-left';
+    const trh = document.createElement('tr');
+    trh.innerHTML =
+      '<th class="text-left pr-3 pb-1 border-b border-rule">verdict</th>' +
+      r.axes
+        .map(
+          (a: any) =>
+            '<th class="text-left pr-3 pb-1 border-b border-rule">' +
+            a.path.join('.') +
+            '</th>',
+        )
+        .join('') +
+      '<th class="text-left pr-3 pb-1 border-b border-rule">winning rule</th>';
+    thead.appendChild(trh);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const s of r.samples) {
+      const tr = document.createElement('tr');
+      const verdictCell =
+        s.verdict === 'true'
+          ? '<span class="text-accent">✓ true</span>'
+          : s.verdict === 'false'
+            ? '<span class="text-red-600">✗ false</span>'
+            : '<span class="text-yellow-700">? undet</span>';
+      const cells = s.perturbations
+        .map(
+          (p: any) =>
+            '<td class="pr-3 py-0.5 text-ink">' + fmtValue(p.value) + '</td>',
+        )
+        .join('');
+      tr.innerHTML =
+        '<td class="pr-3 py-0.5">' + verdictCell + '</td>' +
+        cells +
+        '<td class="pr-3 py-0.5 text-mute">' +
+        (s.winningRule ?? '—') +
+        '</td>';
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    card.appendChild(table);
+
+    // Boundaries
+    if (r.boundaries.length > 0) {
+      const bHeader = document.createElement('div');
+      bHeader.className =
+        'mt-4 font-mono text-[11px] uppercase tracking-[0.14em] text-mute';
+      bHeader.textContent = 'Decision boundaries';
+      card.appendChild(bHeader);
+
+      const ul = document.createElement('ul');
+      ul.className = 'mt-2 space-y-1.5 text-[13px] font-mono';
+      for (const b of r.boundaries) {
+        const li = document.createElement('li');
+        li.className = 'border-l-2 border-accent-soft/50 pl-3';
+        const constants =
+          b.holdingConstant.length > 0
+            ? '  <span class="text-mute">(holding ' +
+              b.holdingConstant
+                .map(
+                  (c: any) =>
+                    c.path.join('.') + '=' + fmtValue(c.value),
+                )
+                .join(', ') +
+              ')</span>'
+            : '';
+        li.innerHTML =
+          '<span class="text-ink">' + b.path.join('.') + '</span>: ' +
+          fmtValue(b.flip.from.value) + '/' + verdictTag(b.flip.from.verdict) +
+          ' <span class="text-mute">→</span> ' +
+          fmtValue(b.flip.to.value) + '/' + verdictTag(b.flip.to.verdict) +
+          constants;
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+    } else {
+      const none = document.createElement('p');
+      none.className = 'mt-3 text-[12px] text-mute font-mono';
+      none.textContent = 'no decision boundaries detected in this sweep';
+      card.appendChild(none);
+    }
+
+    return card;
+  }
+
+  function verdictTag(v: string): string {
+    if (v === 'true') return '<span class="text-accent">true</span>';
+    if (v === 'false') return '<span class="text-red-600">false</span>';
+    return '<span class="text-yellow-700">undet</span>';
   }
 
   function showDiagnostics(diags: any[]) {

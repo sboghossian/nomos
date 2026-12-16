@@ -15,9 +15,17 @@ export {
   evaluateExpression,
   envFromJson,
   fromJson,
+  simulate,
   type Env,
   type EvalResult,
+  type PrecedentMatch,
+  type PrecedentRequest,
+  type PrecedentResolver,
   type RuleTrace,
+  type SimulateBoundary,
+  type SimulateResult,
+  type SimulateSample,
+  type UndeterminedInfo,
   type Value,
 } from "./evaluator.js";
 export type * from "./ast.js";

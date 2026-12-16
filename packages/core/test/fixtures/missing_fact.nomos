@@ -1,0 +1,14 @@
+// A required fact is declared but never bound at runtime. Resolver should
+// abstain rather than silently render `false`.
+
+type Clause {
+  duration: Float
+}
+
+fact clause: Clause = extract<Clause>("contract.pdf") using llm("claude-sonnet-4-5")
+
+rule clause_short @ US from 2020-01-01 {
+  requires clause.duration <= 24
+}
+
+query clause_short as of 2026-04-18

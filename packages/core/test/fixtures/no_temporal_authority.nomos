@@ -1,0 +1,12 @@
+// The only candidate rule is outside the as-of date — no authority applies
+// at the queried point in time. Abstain rather than render `false`.
+
+type Clause {
+  ok: Boolean
+}
+
+rule reform_only @ FR from 2020-01-01 {
+  requires clause.ok
+}
+
+query reform_only as of 2015-01-01

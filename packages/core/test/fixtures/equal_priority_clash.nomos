@@ -1,0 +1,24 @@
+// Two rules with identical priority, specificity, and from-date that
+// disagree on the verdict. Only declaration order separates them — which
+// is not a defensible legal answer. Resolver should abstain.
+//
+// Both rules end up at specificity 2:
+//   clause_enforceable: 2 requires + 0 defeats = 2
+//   consumer_block:     1 requires + 1 defeats = 2
+
+type Contract {
+  is_consumer: Boolean
+  is_employee: Boolean
+  signed: Boolean
+}
+
+rule clause_enforceable @ FR from 2020-01-01 priority 50 {
+  requires contract.is_employee
+  requires contract.signed
+}
+
+rule consumer_block @ FR from 2020-01-01 priority 50 defeats clause_enforceable {
+  requires contract.is_consumer
+}
+
+query clause_enforceable as of 2026-04-18

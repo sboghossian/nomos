@@ -72,6 +72,12 @@ export const True = kw("True", "true");
 export const False = kw("False", "false");
 export const Not = kw("Not", "not");
 export const Predicate = kw("Predicate", "predicate");
+export const Tier = kw("Tier", "tier");
+export const Simulate = kw("Simulate", "simulate");
+export const Vary = kw("Vary", "vary");
+export const In = kw("In", "in");
+export const PrecedentsLike = kw("PrecedentsLike", "precedents_like");
+export const Corpus = kw("Corpus", "corpus");
 
 // ─── Punctuation ───────────────────────────────────────────────────────────
 export const LBrace = createToken({ name: "LBrace", pattern: /\{/ });
@@ -147,6 +153,12 @@ export const allTokens = [
   False,
   Not,
   Predicate,
+  Tier,
+  Simulate,
+  Vary,
+  In,
+  PrecedentsLike,
+  Corpus,
 
   Identifier,
 

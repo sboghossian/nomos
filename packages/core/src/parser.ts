@@ -55,6 +55,12 @@ import {
   Predicate,
   Priority,
   Query,
+  Tier as TierTok,
+  Simulate,
+  Vary,
+  In,
+  PrecedentsLike,
+  Corpus,
   RAngle,
   RBrace,
   RBracket,
@@ -93,6 +99,10 @@ import type {
   RuleDecl,
   Span,
   StringLit,
+  Tier,
+  SimulateDecl,
+  SimulateAxis,
+  PrecedentsExpr,
   TypeDecl,
   TypeField,
   TypeRef,
@@ -126,6 +136,7 @@ class NomosCstParser extends CstParser {
       { ALT: () => this.SUBRULE(this.factDecl) },
       { ALT: () => this.SUBRULE(this.queryDecl) },
       { ALT: () => this.SUBRULE(this.predicateDecl) },
+      { ALT: () => this.SUBRULE(this.simulateDecl) },
     ]);
   });
 
@@ -236,6 +247,13 @@ class NomosCstParser extends CstParser {
           this.SUBRULE(this.expression);
         },
       },
+      {
+        // `tier advisory|review|filing` — action tier on a rule.
+        ALT: () => {
+          this.CONSUME(TierTok);
+          this.CONSUME3(Identifier);
+        },
+      },
     ]);
   });
 
@@ -278,6 +296,41 @@ class NomosCstParser extends CstParser {
       this.CONSUME(Of);
       this.CONSUME(DateLiteral);
     });
+    this.OPTION2(() => {
+      this.CONSUME(TierTok);
+      this.CONSUME(Identifier);
+    });
+  });
+
+  // ─── Simulate ───────────────────────────────────────────────────────────
+  // simulate <ruleName> [as of DATE] (vary <fact.path> in [v1, v2, ...])+
+  private simulateDecl = this.RULE("simulateDecl", () => {
+    this.CONSUME(Simulate);
+    this.CONSUME(Identifier); // target rule name
+    this.OPTION(() => {
+      this.CONSUME(As);
+      this.CONSUME(Of);
+      this.CONSUME(DateLiteral);
+    });
+    this.AT_LEAST_ONE(() => this.SUBRULE(this.simulateAxis));
+  });
+
+  private simulateAxis = this.RULE("simulateAxis", () => {
+    this.CONSUME(Vary);
+    // dotted path: a.b.c — at least one segment
+    this.CONSUME(Identifier);
+    this.MANY(() => {
+      this.CONSUME(Dot);
+      this.CONSUME2(Identifier);
+    });
+    this.CONSUME(In);
+    this.CONSUME(LBracket);
+    this.SUBRULE(this.expression);
+    this.MANY2(() => {
+      this.CONSUME(Comma);
+      this.SUBRULE2(this.expression);
+    });
+    this.CONSUME(RBracket);
   });
 
   // ─── Expressions ────────────────────────────────────────────────────────
@@ -420,6 +473,7 @@ class NomosCstParser extends CstParser {
   private primary = this.RULE("primary", () => {
     this.OR([
       { ALT: () => this.SUBRULE(this.extractExpr) },
+      { ALT: () => this.SUBRULE(this.precedentsExpr) },
       { ALT: () => this.CONSUME(NumberLiteral) },
       { ALT: () => this.CONSUME(StringLiteral) },
       { ALT: () => this.CONSUME(DateLiteral) },
@@ -472,6 +526,23 @@ class NomosCstParser extends CstParser {
     this.CONSUME(LParen);
     this.CONSUME(StringLiteral);
     this.CONSUME(RParen);
+  });
+
+  // precedents_like(<rule>, <factsExpr>) using corpus("name")
+  private precedentsExpr = this.RULE("precedentsExpr", () => {
+    this.CONSUME(PrecedentsLike);
+    this.CONSUME(LParen);
+    this.CONSUME(Identifier); // rule name
+    this.CONSUME(Comma);
+    this.SUBRULE(this.expression); // facts expression
+    this.CONSUME(RParen);
+    this.OPTION(() => {
+      this.CONSUME(Using);
+      this.CONSUME(Corpus);
+      this.CONSUME2(LParen);
+      this.CONSUME(StringLiteral);
+      this.CONSUME2(RParen);
+    });
   });
 
   // ─── Lookahead gates ────────────────────────────────────────────────────
@@ -589,7 +660,36 @@ function visitDeclaration(cst: CstNode): Declaration {
   if (queryDecl) return visitQueryDecl(queryDecl);
   const predicateDecl = subOf(cst, "predicateDecl");
   if (predicateDecl) return visitPredicateDecl(predicateDecl);
+  const simulateDecl = subOf(cst, "simulateDecl");
+  if (simulateDecl) return visitSimulateDecl(simulateDecl);
   throw new Error("empty declaration");
+}
+
+function visitSimulateDecl(cst: CstNode): SimulateDecl {
+  const target = (cst.children["Identifier"]![0] as IToken).image;
+  const asOfTok = optTokOf(cst, "DateLiteral");
+  const axes = allSubsOf(cst, "simulateAxis").map(visitSimulateAxis);
+  return {
+    kind: "SimulateDecl",
+    span: spanOf(cst),
+    target,
+    asOf: asOfTok ? asOfTok.image : null,
+    axes,
+  };
+}
+
+function visitSimulateAxis(cst: CstNode): SimulateAxis {
+  const idents = (cst.children["Identifier"] ?? []) as IToken[];
+  const path = idents.map((t) => t.image);
+  const values = (cst.children["expression"] ?? []).map((e) =>
+    visitExpression(e as CstNode),
+  );
+  return {
+    kind: "SimulateAxis",
+    span: spanOf(cst),
+    path,
+    values,
+  };
 }
 
 function visitPredicateDecl(cst: CstNode): PredicateDecl {
@@ -679,6 +779,7 @@ function visitRuleDecl(cst: CstNode): RuleDecl {
   let priority = 0;
   const defeats: string[] = [];
   let whenExpr: Expression | null = null;
+  let tier: Tier | null = null;
 
   for (const mod of allSubsOf(cst, "ruleModifier")) {
     if (mod.children["At"]) {
@@ -691,6 +792,8 @@ function visitRuleDecl(cst: CstNode): RuleDecl {
       defeats.push((mod.children["Identifier"]![0] as IToken).image);
     } else if (mod.children["When"]) {
       whenExpr = visitExpression(mod.children["expression"]![0] as CstNode);
+    } else if (mod.children["Tier"]) {
+      tier = parseTier((mod.children["Identifier"]![0] as IToken).image);
     }
   }
 
@@ -718,9 +821,16 @@ function visitRuleDecl(cst: CstNode): RuleDecl {
     priority,
     defeats,
     when: whenExpr,
+    tier,
     requires,
     authorities,
   };
+}
+
+function parseTier(image: string): Tier | null {
+  return image === "advisory" || image === "review" || image === "filing"
+    ? image
+    : null;
 }
 
 function visitFactDecl(cst: CstNode): FactDecl {
@@ -741,11 +851,15 @@ function visitFactDecl(cst: CstNode): FactDecl {
 function visitQueryDecl(cst: CstNode): QueryDecl {
   const expression = visitExpression(subOf(cst, "expression")!);
   const asOfTok = optTokOf(cst, "DateLiteral");
+  const tier: Tier | null = cst.children["Tier"]
+    ? parseTier((cst.children["Identifier"]![0] as IToken).image)
+    : null;
   return {
     kind: "QueryDecl",
     span: spanOf(cst),
     expression,
     asOf: asOfTok ? asOfTok.image : null,
+    tier,
   };
 }
 
@@ -997,6 +1111,9 @@ function visitPrimary(cst: CstNode): Expression {
   const ex = subOf(cst, "extractExpr");
   if (ex) return visitExtractExpr(ex);
 
+  const pre = subOf(cst, "precedentsExpr");
+  if (pre) return visitPrecedentsExpr(pre);
+
   const numTok = optTokOf(cst, "NumberLiteral");
   if (numTok) {
     const lit: NumberLit = {
@@ -1051,6 +1168,21 @@ function visitPrimary(cst: CstNode): Expression {
   if (inner) return visitExpression(inner);
 
   throw new Error("empty primary");
+}
+
+function visitPrecedentsExpr(cst: CstNode): PrecedentsExpr {
+  const idents = (cst.children["Identifier"] ?? []) as IToken[];
+  const ruleName = idents[0]!.image;
+  const facts = visitExpression(subOf(cst, "expression")!);
+  const strs = (cst.children["StringLiteral"] ?? []) as IToken[];
+  const corpus = strs.length > 0 ? unquote(strs[0]!.image) : null;
+  return {
+    kind: "PrecedentsExpr",
+    span: spanOf(cst),
+    ruleName,
+    facts,
+    corpus,
+  };
 }
 
 function visitExtractExpr(cst: CstNode): ExtractExpr {
@@ -1218,6 +1350,8 @@ function flatExprToString(e: Expression): string {
       return `${e.op}${flatExprToString(e.operand)}`;
     case "ExtractExpr":
       return `extract<…>`;
+    case "PrecedentsExpr":
+      return `precedents_like(${e.ruleName}, …)`;
   }
 }
 

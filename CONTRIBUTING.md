@@ -17,6 +17,7 @@ for getting involved is low and the bar for shipping to `main` is
 Ranked roughly by how useful it'd be to me right now.
 
 ### Easy / first PR material
+
 - **Bugs** — syntax edges, parser errors with bad spans, evaluator
   quirks. Reproduce with a failing test and fix.
 - **More fixtures** — real statutes from other jurisdictions. Lebanese
@@ -28,6 +29,7 @@ Ranked roughly by how useful it'd be to me right now.
   models ship on OpenRouter, add short aliases.
 
 ### Medium
+
 - **Akoma Ntoso loader** — read an XML statute file and emit Nomos
   rule skeletons a human can then annotate. Currently a stub.
 - **Stricter Date/String types** in `extract<T>` — the CUAD parties
@@ -35,11 +37,12 @@ Ranked roughly by how useful it'd be to me right now.
   or a `Date`-only schema variant would measurably help.
 - **Ensemble voting in the CLI** — `extractEnsemble` exists as a
   library function; wire it to a CLI flag so `nomos run --ensemble
-  claude,gpt5,gemini` Just Works.
+claude,gpt5,gemini` Just Works.
 - **VS Code LSP features** — go-to-definition, rename symbol, inlay
   hints. The scaffolding is in `packages/vscode`.
 
 ### Harder / invited
+
 - **Specificity scoring that's semantic, not structural** — currently
   we count requires + when-guards. A rule with one tight condition is
   more specific than one with five loose ones. Fixing this is a real

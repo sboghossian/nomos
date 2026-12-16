@@ -14,7 +14,14 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse, check, evaluate, envFromJson, prettyPrint } from "@nomos/core";
+import {
+  parse,
+  check,
+  evaluate,
+  envFromJson,
+  prettyPrint,
+  simulate,
+} from "@nomos/core";
 import { resolveFacts } from "@nomos/llm";
 import {
   resolveAuthorities,
@@ -22,7 +29,7 @@ import {
   shutdown as shutdownCitations,
 } from "@nomos/citations";
 import { bold, cyan, dim, green, red, yellow, gray } from "./tty.js";
-import { renderDiagnostics, renderResult } from "./render.js";
+import { renderDiagnostics, renderResult, renderSimulate } from "./render.js";
 
 const VERSION = "0.1.0";
 
@@ -35,6 +42,7 @@ function usage(): string {
     `  ${cyan("nomos parse")} <file.nomos>`,
     `  ${cyan("nomos check")} <file.nomos>`,
     `  ${cyan("nomos resolve")} <file.nomos>   ${dim("— resolve authorities via Eyecite")}`,
+    `  ${cyan("nomos simulate")} <file.nomos> [--input <file.json>] [--as-of <YYYY-MM-DD>]   ${dim("— counterfactual replay")}`,
     `  ${cyan("nomos help")}`,
     `  ${cyan("nomos version")}`,
     "",
@@ -312,6 +320,70 @@ async function runRun(
   }
 }
 
+async function runSimulate(
+  file: string,
+  inputPath: string | undefined,
+  asOfFlag: string | undefined,
+): Promise<void> {
+  const { src } = loadSource(file);
+  const parsed = parse(src);
+  if (parsed.lexErrors.length + parsed.parseErrors.length > 0) {
+    const diags = [
+      ...parsed.lexErrors.map((e) => ({ severity: "error" as const, ...e })),
+      ...parsed.parseErrors.map((e) => ({ severity: "error" as const, ...e })),
+    ];
+    console.error(renderDiagnostics(diags, "PARSE ERRORS"));
+    process.exit(1);
+  }
+  const program = parsed.ast!;
+  const checked = check(program);
+  const errors = checked.diagnostics.filter((d) => d.severity === "error");
+  if (errors.length) {
+    console.error(renderDiagnostics(errors, "CHECK ERRORS"));
+    process.exit(1);
+  }
+  const sims = program.declarations.filter(
+    (d): d is Extract<typeof d, { kind: "SimulateDecl" }> =>
+      d.kind === "SimulateDecl",
+  );
+  if (sims.length === 0) {
+    fail(`no simulate blocks in ${file}`);
+  }
+
+  // Load fact bindings — same convention as `run`.
+  let inputs: Record<string, unknown> = {};
+  if (inputPath) {
+    try {
+      inputs = JSON.parse(readFileSync(resolve(inputPath), "utf8")) as Record<
+        string,
+        unknown
+      >;
+    } catch (e) {
+      fail(`cannot read input ${inputPath}: ${(e as Error).message}`);
+    }
+  } else {
+    const guess = file.replace(/\.nomos$/, ".input.json");
+    try {
+      inputs = JSON.parse(readFileSync(resolve(guess), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      console.error(dim(`(using sibling inputs: ${guess})`));
+    } catch {
+      // optional — sweeps can run with empty bindings if every axis covers
+      // every fact path, but we let the resolver decide.
+    }
+  }
+
+  for (const decl of sims) {
+    const effectiveAsOf =
+      asOfFlag ?? decl.asOf ?? new Date().toISOString().slice(0, 10);
+    const baseEnv = envFromJson(inputs, effectiveAsOf);
+    const result = simulate(program, decl, baseEnv);
+    console.log(renderSimulate(result));
+  }
+}
+
 // ─── main ──────────────────────────────────────────────────────────────────
 
 const { cmd, positional, flags, boolFlags } = readArgs(process.argv.slice(2));
@@ -390,6 +462,16 @@ switch (cmd) {
       console.error(red("error: ") + err.message);
       process.exit(1);
     });
+    break;
+
+  case "simulate":
+    if (!positional[0]) fail("nomos simulate needs a file");
+    runSimulate(positional[0], flags.get("input"), flags.get("as-of")).catch(
+      (err: Error) => {
+        console.error(red("error: ") + err.message);
+        process.exit(1);
+      },
+    );
     break;
 
   case "run":

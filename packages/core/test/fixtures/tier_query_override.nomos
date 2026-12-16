@@ -1,0 +1,12 @@
+// A rule carrying tier `advisory` queried at tier `review`. Max-composition
+// means the result tier is `review`.
+
+type Memo {
+  has_holding: Boolean
+}
+
+rule legal_memo @ US from 2020-01-01 tier advisory {
+  requires memo.has_holding
+}
+
+query legal_memo as of 2026-04-18 tier review

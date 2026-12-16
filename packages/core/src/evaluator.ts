@@ -22,10 +22,13 @@
 import type {
   BinaryExpr,
   Expression,
+  FactDecl,
   PredicateDecl,
   Program,
   QueryDecl,
   RuleDecl,
+  SimulateDecl,
+  Tier,
 } from "./ast.js";
 
 // ─── Values ────────────────────────────────────────────────────────────────
@@ -60,6 +63,39 @@ export interface Env {
    * nested predicate calls as you'd expect.
    */
   locals?: Map<string, Value>;
+  /**
+   * Host-injected resolver for `precedents_like(...)` expressions. Mirrors
+   * the LLM-bound pattern of `extract<T>`: without a resolver, the language
+   * primitive evaluates to an empty list. The host wires up real corpus
+   * retrieval (vector index, BM25, hybrid).
+   */
+  precedentResolver?: PrecedentResolver;
+}
+
+/**
+ * The shape a host implements to back `precedents_like(rule, facts) using
+ * corpus("name")`. Pure: takes the request, returns ranked precedents.
+ *
+ * Implementations are expected to be deterministic for a given (rule, facts,
+ * corpus) tuple — Nomos's tests rely on that to assert output stability.
+ */
+export type PrecedentResolver = (req: PrecedentRequest) => PrecedentMatch[];
+
+export interface PrecedentRequest {
+  ruleName: string;
+  /** Facts being matched, evaluated to runtime Values. */
+  facts: Value;
+  /** Corpus identifier from `using corpus("...")`. */
+  corpus: string | null;
+  /** As-of date — useful for filtering decided cases by recency. */
+  asOf: string;
+}
+
+export interface PrecedentMatch {
+  source: string;
+  primary: string;
+  date: string | null;
+  similarity: number;
 }
 
 // ─── Result + provenance ───────────────────────────────────────────────────
@@ -87,6 +123,15 @@ export interface RuleTrace {
 }
 
 export interface EvalResult {
+  /**
+   * The structured verdict. `"undetermined"` is calibrated abstention — the
+   * system declines to commit because the facts or authorities don't support
+   * a decision. Always read `verdict` first; `value` is kept for back-compat
+   * (`true`/`false` map to bool, `undetermined` maps to bool false).
+   */
+  verdict: "true" | "false" | "undetermined";
+  /** Reason for an `undetermined` verdict. Absent on true/false. */
+  undetermined?: UndeterminedInfo;
   /** The final value of the query — true/false for predicate rules. */
   value: Value;
   /** The rule whose verdict carried. */
@@ -100,10 +145,62 @@ export interface EvalResult {
   /** As-of date used for temporal resolution. */
   asOf: string;
   /**
+   * Effective action tier — max of the winning rule's tier and the query's
+   * tier (advisory < review < filing). Always defined; defaults to
+   * `"advisory"` when neither side declared a tier. Embedding hosts use
+   * this to decide what level of human verification a verdict needs.
+   */
+  tier: Tier;
+  /**
    * Why the winner won: human-readable explanation of the defeasibility
    * resolution. Undefined when only one rule fired (no conflict).
    */
   tiebreaker?: TiebreakerExplanation;
+}
+
+/**
+ * Numeric ranking of action tiers, low → high. Higher tier wins when two
+ * tiers compose (rule × query, or two stacked queries in the future).
+ */
+const TIER_RANK: Record<Tier, number> = {
+  advisory: 0,
+  review: 1,
+  filing: 2,
+};
+
+/** Compose two tiers: max wins. Null/undefined collapses to `"advisory"`. */
+function maxTier(a: Tier | null | undefined, b: Tier | null | undefined): Tier {
+  const ra = a ? TIER_RANK[a] : 0;
+  const rb = b ? TIER_RANK[b] : 0;
+  if (ra >= rb) return a ?? "advisory";
+  return b ?? "advisory";
+}
+
+/**
+ * Why the resolver couldn't commit to true or false. Each reason is
+ * machine-readable so an embedding host can route accordingly.
+ *
+ *   - `missing_fact`            — a required fact identifier was unbound.
+ *   - `null_extraction`         — an extract<T>(...) bridge produced null
+ *                                 (LLM not run, or extraction failed).
+ *   - `equal_priority_conflict` — two or more fired rules tied on priority,
+ *                                 specificity, recency, AND declaration order
+ *                                 in a way that signals a genuine clash
+ *                                 (different verdicts on the same target).
+ *   - `no_temporal_authority`   — the only candidate that could decide was
+ *                                 skipped because it's outside the as-of date,
+ *                                 and no other rule applies.
+ */
+export interface UndeterminedInfo {
+  reason:
+    | "missing_fact"
+    | "null_extraction"
+    | "equal_priority_conflict"
+    | "no_temporal_authority";
+  /** A short human-readable explanation suitable for proof-tree rendering. */
+  detail: string;
+  /** Names of rules / facts implicated in the abstention, when applicable. */
+  implicates: string[];
 }
 
 export interface TiebreakerExplanation {
@@ -141,12 +238,14 @@ export function evaluate(
   const target = resolveQueryTarget(query);
   if (!target) {
     return {
+      verdict: "false",
       value: { kind: "bool", value: false },
       winningRule: null,
       defeatedRules: [],
       authorities: [],
       traces: [],
       asOf: env.asOf,
+      tier: maxTier(query.tier, null),
     };
   }
 
@@ -156,6 +255,7 @@ export function evaluate(
   const targetRule = rules.find((r) => r.name === target);
   if (!targetRule) {
     return {
+      verdict: "false",
       value: { kind: "bool", value: false },
       winningRule: null,
       defeatedRules: [],
@@ -170,6 +270,7 @@ export function evaluate(
         },
       ],
       asOf: env.asOf,
+      tier: maxTier(query.tier, null),
     };
   }
 
@@ -190,15 +291,78 @@ export function evaluate(
   }
 
   if (fired.length === 0) {
-    // Nothing fired — the base rule's requires weren't met and no
-    // defeater applies. Value = false with the target's trace.
+    // Nothing fired. Two cases that warrant `undetermined`:
+    //   1. Every candidate was skipped due to temporal scope.
+    //   2. A required fact is missing (unbound in env.facts).
+    // Otherwise the rule simply didn't apply on these facts → false.
+    const allSkipped =
+      candidates.length > 0 && traces.every((t) => !!t.skippedReason);
+    const allTemporal =
+      allSkipped &&
+      traces.every((t) =>
+        (t.skippedReason ?? "").startsWith("rule valid only from"),
+      );
+    if (allTemporal) {
+      const skipped = traces.map((t) => t.rule);
+      return {
+        verdict: "undetermined",
+        undetermined: {
+          reason: "no_temporal_authority",
+          detail: `every candidate rule for "${target}" is outside the as-of date ${env.asOf}; no authority applies.`,
+          implicates: skipped,
+        },
+        value: { kind: "bool", value: false },
+        winningRule: null,
+        defeatedRules: [],
+        authorities: [],
+        traces,
+        asOf: env.asOf,
+        tier: maxTier(query.tier, targetRule.tier),
+      };
+    }
+
+    // Detect missing facts: walk every requirement that failed, find any
+    // operand whose expression refers to a fact identifier that isn't bound
+    // (or whose member root resolves to null).
+    const missing = detectMissingFacts(traces, program, env);
+    if (missing.length > 0) {
+      const factDecl = program.declarations.find(
+        (d): d is FactDecl =>
+          d.kind === "FactDecl" && missing.includes(d.name),
+      );
+      const reason: UndeterminedInfo["reason"] =
+        factDecl && factDecl.value.kind === "ExtractExpr"
+          ? "null_extraction"
+          : "missing_fact";
+      return {
+        verdict: "undetermined",
+        undetermined: {
+          reason,
+          detail:
+            reason === "null_extraction"
+              ? `extracted fact ${missing.map((m) => `"${m}"`).join(", ")} is null — LLM extraction unbound or returned null.`
+              : `required fact ${missing.map((m) => `"${m}"`).join(", ")} is unbound; cannot evaluate.`,
+          implicates: missing,
+        },
+        value: { kind: "bool", value: false },
+        winningRule: null,
+        defeatedRules: [],
+        authorities: [],
+        traces,
+        asOf: env.asOf,
+        tier: maxTier(query.tier, targetRule.tier),
+      };
+    }
+
     return {
+      verdict: "false",
       value: { kind: "bool", value: false },
       winningRule: null,
       defeatedRules: [],
       authorities: [],
       traces,
       asOf: env.asOf,
+      tier: maxTier(query.tier, targetRule.tier),
     };
   }
 
@@ -273,16 +437,87 @@ export function evaluate(
     };
   }
 
+  // Equal-priority conflict: two or more rules fired, they disagree on the
+  // verdict (target vs defeater), AND they tied through every defeasibility
+  // criterion except declaration order. Declaration order alone is not a
+  // defensible legal answer — abstain.
+  let verdict: "true" | "false" | "undetermined" = targetIsWinner
+    ? "true"
+    : "false";
+  let undetermined: UndeterminedInfo | undefined;
+  if (scored.length > 1) {
+    const winnerVerdict = winner.rule.name === target;
+    const otherFiredDisagrees = scored
+      .slice(1)
+      .some(({ rule }) => (rule.name === target) !== winnerVerdict);
+    if (otherFiredDisagrees) {
+      const runner = scored[1]!;
+      const tiedAllButDecl =
+        winner.priority === runner.priority &&
+        winner.specificity === runner.specificity &&
+        (winner.from ?? "") === (runner.from ?? "");
+      if (tiedAllButDecl) {
+        verdict = "undetermined";
+        undetermined = {
+          reason: "equal_priority_conflict",
+          detail: `"${winner.rule.name}" and "${runner.rule.name}" tied on priority, specificity, and from-date; declaration order alone decided — not a defensible legal answer.`,
+          implicates: [winner.rule.name, runner.rule.name],
+        };
+      }
+    }
+  }
+
   const result: EvalResult = {
-    value: { kind: "bool", value: targetIsWinner },
+    verdict,
+    value: { kind: "bool", value: verdict === "true" },
     winningRule: winner.rule.name,
     defeatedRules: defeated,
     authorities: winner.trace.authorities,
     traces,
     asOf: env.asOf,
+    tier: maxTier(query.tier, winner.rule.tier),
   };
+  if (undetermined) result.undetermined = undetermined;
   if (tiebreaker) result.tiebreaker = tiebreaker;
   return result;
+}
+
+/**
+ * Walk the failed-requirement operands and surface fact identifiers that
+ * resolved to null because they're unbound in the env. We only report a fact
+ * as "missing" if (a) it's the root of the failing operand expression and
+ * (b) it isn't in env.facts.
+ *
+ * Note: this is intentionally conservative — a fact bound to an explicit
+ * null-shaped object is still considered "present" and won't trigger
+ * abstention.
+ */
+function detectMissingFacts(
+  traces: RuleTrace[],
+  program: Program,
+  env: Env,
+): string[] {
+  const factNames = new Set(
+    program.declarations
+      .filter((d) => d.kind === "FactDecl")
+      .map((d) => (d as FactDecl).name),
+  );
+  const missing = new Set<string>();
+  for (const t of traces) {
+    for (const req of t.requirements) {
+      if (req.satisfied) continue;
+      for (const op of req.operands) {
+        // The operand's `expr` field is a snippet like "clause.duration" or
+        // "party". Take the root identifier (before any "."), and if it's a
+        // declared fact and not in env.facts, flag it.
+        const root = op.expr.split(".")[0]!.split("[")[0]!.trim();
+        if (!factNames.has(root)) continue;
+        if (env.facts.has(root)) continue;
+        missing.add(root);
+      }
+    }
+  }
+  return [...missing];
 }
 
 /**
@@ -493,7 +728,39 @@ export function evaluateExpression(expr: Expression, env: Env): Value {
       // be bound in env.facts by the host; if we get here, the host didn't
       // bind it and we return null.
       return nullVal;
+
+    case "PrecedentsExpr": {
+      const factsValue = evaluateExpression(expr.facts, env);
+      if (!env.precedentResolver) {
+        return { kind: "list", value: [] };
+      }
+      const matches = env.precedentResolver({
+        ruleName: expr.ruleName,
+        facts: factsValue,
+        corpus: expr.corpus,
+        asOf: env.asOf,
+      });
+      return {
+        kind: "list",
+        value: matches.map(matchToValue),
+      };
+    }
   }
+}
+
+function matchToValue(m: PrecedentMatch): Value {
+  return {
+    kind: "object",
+    value: {
+      source: { kind: "string", value: m.source },
+      primary: { kind: "string", value: m.primary },
+      date:
+        m.date !== null
+          ? { kind: "date", value: m.date }
+          : { kind: "null" },
+      similarity: { kind: "number", value: m.similarity },
+    },
+  };
 }
 
 /**
@@ -600,6 +867,8 @@ function snippet(expr: Expression): string {
       return `${expr.op}${snippet(expr.operand)}`;
     case "ExtractExpr":
       return `extract<…>`;
+    case "PrecedentsExpr":
+      return `precedents_like(${expr.ruleName}, …)`;
   }
 }
 
@@ -649,4 +918,268 @@ export function envFromJson(
     facts.set(name, fromJson(value));
   }
   return { facts, asOf };
+}
+
+// ─── Simulate (counterfactual replay) ──────────────────────────────────────
+
+export interface SimulateSample {
+  /** The perturbations applied for this sample, in axis order. */
+  perturbations: { path: string[]; value: Value }[];
+  /** The verdict + winning rule for this perturbed run. */
+  verdict: EvalResult["verdict"];
+  winningRule: string | null;
+  /**
+   * Reason the resolver abstained, if `verdict === "undetermined"`. Useful
+   * for spotting "which inputs make us unable to decide" — sometimes more
+   * actionable than the boundary itself.
+   */
+  undetermined?: UndeterminedInfo;
+}
+
+export interface SimulateBoundary {
+  /** Which axis flipped — by dotted path. */
+  path: string[];
+  /** The pair of adjacent values whose verdicts differ. */
+  flip: {
+    from: { value: Value; verdict: EvalResult["verdict"] };
+    to: { value: Value; verdict: EvalResult["verdict"] };
+  };
+  /**
+   * The other-axis context held constant for this flip. Empty if there's
+   * only one axis.
+   */
+  holdingConstant: { path: string[]; value: Value }[];
+}
+
+export interface SimulateResult {
+  target: string;
+  asOf: string;
+  axes: { path: string[]; values: Value[] }[];
+  samples: SimulateSample[];
+  boundaries: SimulateBoundary[];
+}
+
+/**
+ * Run a `simulate` block: sweep its axes' Cartesian product against the base
+ * environment, evaluating the target rule under each perturbation. Reports
+ * every sample plus any decision boundaries (adjacent samples on a single
+ * axis that flipped). This is Nomos's structural answer to "LLMs can't
+ * reason about causation" — we don't ask, we sweep.
+ *
+ * Multiple axes form a Cartesian product; sample count grows multiplicatively.
+ * Callers are responsible for keeping axes' value lists short.
+ */
+export function simulate(
+  program: Program,
+  decl: SimulateDecl,
+  baseEnv: Env,
+): SimulateResult {
+  const asOf = decl.asOf ?? baseEnv.asOf;
+  const axesEvaluated = decl.axes.map((axis) => ({
+    path: axis.path,
+    values: axis.values.map((expr) =>
+      evaluateExpression(expr, { ...baseEnv, asOf }),
+    ),
+  }));
+
+  const samples: SimulateSample[] = [];
+  for (const combo of cartesian(axesEvaluated)) {
+    const perturbedFacts = applyPerturbations(baseEnv.facts, combo);
+    const env: Env = { facts: perturbedFacts, asOf };
+    const synthQuery = synthesizeQuery(decl.target, asOf);
+    const r = evaluate(program, synthQuery, env);
+    const sample: SimulateSample = {
+      perturbations: combo,
+      verdict: r.verdict,
+      winningRule: r.winningRule,
+    };
+    if (r.undetermined) sample.undetermined = r.undetermined;
+    samples.push(sample);
+  }
+
+  return {
+    target: decl.target,
+    asOf,
+    axes: axesEvaluated,
+    samples,
+    boundaries: detectBoundaries(axesEvaluated, samples),
+  };
+}
+
+/** Cartesian product over the axes; preserves per-axis ordering. */
+function cartesian(
+  axes: { path: string[]; values: Value[] }[],
+): { path: string[]; value: Value }[][] {
+  if (axes.length === 0) return [[]];
+  const [head, ...rest] = axes;
+  const tail = cartesian(rest);
+  const out: { path: string[]; value: Value }[][] = [];
+  for (const v of head!.values) {
+    for (const t of tail) {
+      out.push([{ path: head!.path, value: v }, ...t]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Apply a list of perturbations to a copy of the base facts. Each
+ * perturbation is a (dotted-path, value) pair; we deep-clone the path so the
+ * baseline isn't mutated.
+ */
+function applyPerturbations(
+  baseFacts: Map<string, Value>,
+  perturbations: { path: string[]; value: Value }[],
+): Map<string, Value> {
+  // Cheap deep clone of the relevant root facts only.
+  const next = new Map<string, Value>(baseFacts);
+  for (const { path, value } of perturbations) {
+    const [root, ...rest] = path;
+    if (!root) continue;
+    if (rest.length === 0) {
+      next.set(root, value);
+      continue;
+    }
+    const cloned = cloneObject(next.get(root) ?? { kind: "object", value: {} });
+    setDeep(cloned, rest, value);
+    next.set(root, cloned);
+  }
+  return next;
+}
+
+function cloneObject(v: Value): Value {
+  if (v.kind !== "object") return { kind: "object", value: {} };
+  const out: Record<string, Value> = {};
+  for (const [k, sub] of Object.entries(v.value)) {
+    out[k] = sub.kind === "object" ? cloneObject(sub) : sub;
+  }
+  return { kind: "object", value: out };
+}
+
+function setDeep(target: Value, path: string[], value: Value): void {
+  if (target.kind !== "object") return;
+  const [head, ...rest] = path;
+  if (!head) return;
+  if (rest.length === 0) {
+    target.value[head] = value;
+    return;
+  }
+  const child = target.value[head];
+  const nextChild: Value =
+    child && child.kind === "object"
+      ? child
+      : { kind: "object", value: {} as Record<string, Value> };
+  if (nextChild.kind === "object") {
+    target.value[head] = nextChild;
+    setDeep(nextChild, rest, value);
+  }
+}
+
+/**
+ * Detect adjacent verdict flips per axis. For each axis, group samples by
+ * the values held constant on the *other* axes; within each group, walk the
+ * axis's value list in order and emit a boundary wherever the verdict
+ * changes between neighbors.
+ */
+function detectBoundaries(
+  axes: { path: string[]; values: Value[] }[],
+  samples: SimulateSample[],
+): SimulateBoundary[] {
+  const boundaries: SimulateBoundary[] = [];
+  for (let axisIdx = 0; axisIdx < axes.length; axisIdx++) {
+    const axis = axes[axisIdx]!;
+    const otherIdxs = axes.map((_, i) => i).filter((i) => i !== axisIdx);
+    const groups = groupBySignature(samples, otherIdxs);
+    for (const group of groups.values()) {
+      const ordered = orderByAxis(group, axisIdx, axis.values);
+      for (let i = 1; i < ordered.length; i++) {
+        const prev = ordered[i - 1]!;
+        const cur = ordered[i]!;
+        if (prev.verdict !== cur.verdict) {
+          boundaries.push({
+            path: axis.path,
+            flip: {
+              from: {
+                value: prev.perturbations[axisIdx]!.value,
+                verdict: prev.verdict,
+              },
+              to: {
+                value: cur.perturbations[axisIdx]!.value,
+                verdict: cur.verdict,
+              },
+            },
+            holdingConstant: otherIdxs.map((i) => ({
+              path: axes[i]!.path,
+              value: cur.perturbations[i]!.value,
+            })),
+          });
+        }
+      }
+    }
+  }
+  return boundaries;
+}
+
+function groupBySignature(
+  samples: SimulateSample[],
+  axisIdxs: number[],
+): Map<string, SimulateSample[]> {
+  const out = new Map<string, SimulateSample[]>();
+  for (const s of samples) {
+    const sig = axisIdxs
+      .map((i) => valueSignature(s.perturbations[i]!.value))
+      .join("|");
+    if (!out.has(sig)) out.set(sig, []);
+    out.get(sig)!.push(s);
+  }
+  return out;
+}
+
+function orderByAxis(
+  group: SimulateSample[],
+  axisIdx: number,
+  values: Value[],
+): SimulateSample[] {
+  const indexOf = new Map<string, number>();
+  values.forEach((v, i) => indexOf.set(valueSignature(v), i));
+  return [...group].sort((a, b) => {
+    const ia = indexOf.get(valueSignature(a.perturbations[axisIdx]!.value)) ?? 0;
+    const ib = indexOf.get(valueSignature(b.perturbations[axisIdx]!.value)) ?? 0;
+    return ia - ib;
+  });
+}
+
+function valueSignature(v: Value): string {
+  switch (v.kind) {
+    case "number":
+    case "string":
+    case "date":
+      return `${v.kind}:${v.value}`;
+    case "bool":
+      return `bool:${v.value}`;
+    case "null":
+      return "null";
+    case "list":
+    case "object":
+      return JSON.stringify(v);
+  }
+}
+
+/** Build a synthetic QueryDecl for a target rule name + as-of date. */
+function synthesizeQuery(target: string, asOf: string): QueryDecl {
+  const span = {
+    startLine: 0,
+    startColumn: 0,
+    endLine: 0,
+    endColumn: 0,
+    startOffset: 0,
+    endOffset: 0,
+  };
+  return {
+    kind: "QueryDecl",
+    span,
+    expression: { kind: "IdentExpr", span, name: target },
+    asOf,
+    tier: null,
+  };
 }

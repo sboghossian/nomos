@@ -1,0 +1,20 @@
+// Demo of precedents_like as a typed primitive. Uses a fact-bound list of
+// analogous case matches (resolver-injected at runtime) inside a `requires`
+// to set a "weight of authority" floor.
+
+type Clause {
+  duration: Float
+}
+
+rule non_compete_enforceable @ FR from 2016-08-10 priority 50 {
+  requires clause.duration <= 24
+  authority: code_du_travail.art("L1121-1")
+}
+
+// A standalone fact whose value is the result of the precedents primitive.
+// In a real program this would be referenced by another rule; here we keep
+// it simple — the test inspects it directly.
+fact analogous_cases =
+  precedents_like(non_compete_enforceable, clause) using corpus("cass_soc")
+
+query non_compete_enforceable as of 2026-04-18

@@ -221,6 +221,75 @@ When multiple rules fire, Nomos resolves in this order:
 Every tiebreak is recorded in `result.tiebreaker` with a human-readable
 summary.
 
+### Calibrated abstention — `UNDETERMINED`
+
+When the resolver can't honestly commit to true or false, it abstains.
+Three structured reasons:
+
+- `missing_fact` / `null_extraction` — a required fact is unbound or its LLM
+  extraction returned null.
+- `equal_priority_conflict` — two rules with identical priority, specificity,
+  and from-date disagree; only declaration order separates them, which isn't
+  a defensible legal answer.
+- `no_temporal_authority` — every candidate rule is outside the `as of` date.
+
+```ts
+const r = evaluate(program, query, env);
+if (r.verdict === "undetermined") {
+  console.log(r.undetermined?.reason, r.undetermined?.implicates);
+}
+```
+
+### Action tier — embedding-host signal
+
+Tag rules and queries with `tier advisory | review | filing` so an embedding
+agent or CI gate gets a typed signal for what verification a verdict needs.
+Tiers compose by max:
+
+```nomos
+rule motion_to_dismiss @ US from 2020-01-01 tier filing { … }
+
+query motion_to_dismiss as of 2026-04-18 tier review
+// → result.tier === "filing"  (rule tier wins via max)
+```
+
+### Counterfactual replay — `simulate`
+
+Sweep one or more fact axes through the resolver and report decision
+boundaries. Nomos's structural answer to "LLMs can't reason about
+causation" — we don't ask, we sweep.
+
+```nomos
+simulate non_compete_enforceable as of 2026-04-18
+  vary clause.duration in [12, 18, 24, 25, 30]
+  vary clause.compensation_pct in [0.20, 0.30, 0.40]
+```
+
+```ts
+import { simulate } from "@nomos/core";
+const r = simulate(program, simDecl, baseEnv);
+// r.boundaries = [{ path: ["clause","duration"], flip: { from: 24/true, to: 25/false }, … }, …]
+```
+
+### Corpus retrieval — `precedents_like`
+
+A typed primitive for analogous-case retrieval. Mirrors `extract<T>`: without
+a host-injected resolver it evaluates to an empty list; with one bound it
+returns ranked `{source, primary, date, similarity}` records.
+
+```nomos
+fact analogous_cases =
+  precedents_like(non_compete_enforceable, clause) using corpus("cass_soc")
+```
+
+```ts
+import { type PrecedentResolver } from "@nomos/core";
+const resolver: PrecedentResolver = (req) =>
+  myVectorIndex.search(req.ruleName, req.facts, { corpus: req.corpus });
+
+const env = { ...envFromJson({ clause }, asOf), precedentResolver: resolver };
+```
+
 ## Install the Claude Skill
 
 There's a Claude Skill at [`skills/nomos-reason/`](./skills/nomos-reason) that
@@ -408,14 +477,16 @@ they don't.
 - Browser playground at [nomos.dashable.dev/play](https://nomos.dashable.dev/play)
 - Claude Skill: `skills/nomos-reason`
 - CUAD benchmark harness, cross-model, reproducible
-- 42 Vitest specs pinning behavior
+- Calibrated abstention (`UNDETERMINED`), action tiers, counterfactual
+  replay (`simulate`), corpus retrieval (`precedents_like`)
+- 57 Vitest specs pinning behavior
 
 ### Next up
 
 Ranked by priority.
 
 1. **Semantic specificity scoring** — currently structural (counts `requires`). Real
-   *lex specialis* is about the domain of the rule, not its shape.
+   _lex specialis_ is about the domain of the rule, not its shape.
 2. **Akoma Ntoso loader** — read OASIS-format statutes and emit Nomos
    rule skeletons a human can annotate.
 3. **Docassemble output adapter** — compile a Nomos program to a

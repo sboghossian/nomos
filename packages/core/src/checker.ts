@@ -77,6 +77,18 @@ export function check(program: Program): CheckResult {
       // The predicate's body is a boolean expression over the param.
       // We don't track params in the symbol table yet — allow anything.
       checkExpression(d.body, symbols, diagnostics);
+    } else if (d.kind === "SimulateDecl") {
+      if (!symbols.rules.has(d.target)) {
+        diagnostics.push({
+          severity: "error",
+          message: `simulate target rule "${d.target}" is not declared`,
+          line: d.span.startLine,
+          column: d.span.startColumn,
+        });
+      }
+      for (const axis of d.axes) {
+        for (const v of axis.values) checkExpression(v, symbols, diagnostics);
+      }
     }
   }
 
@@ -118,7 +130,8 @@ function registerDecl(
       }
       break;
     case "QueryDecl":
-      // queries are anonymous — nothing to register
+    case "SimulateDecl":
+      // anonymous — nothing to register
       break;
   }
 }
@@ -195,6 +208,17 @@ function checkExpression(
       checkExpression(expr.source, symbols, diagnostics);
       for (const k of expr.kwargs)
         checkExpression(k.value, symbols, diagnostics);
+      return;
+    case "PrecedentsExpr":
+      if (!symbols.rules.has(expr.ruleName)) {
+        diagnostics.push({
+          severity: "error",
+          message: `precedents_like: rule "${expr.ruleName}" is not declared`,
+          line: expr.span.startLine,
+          column: expr.span.startColumn,
+        });
+      }
+      checkExpression(expr.facts, symbols, diagnostics);
       return;
   }
 }

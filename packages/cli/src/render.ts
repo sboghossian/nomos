@@ -5,7 +5,12 @@
  * include in a legal brief — confident, proof-chained, quotable.
  */
 
-import type { EvalResult, RuleTrace, Value } from "@nomos/core";
+import type {
+  EvalResult,
+  RuleTrace,
+  SimulateResult,
+  Value,
+} from "@nomos/core";
 import { bold, cyan, dim, gray, green, red, yellow } from "./tty.js";
 
 export function renderResult(r: EvalResult, queryLabel: string): string {
@@ -17,12 +22,22 @@ export function renderResult(r: EvalResult, queryLabel: string): string {
 
   out.push("");
   out.push(sectionHeader("VERDICT"));
-  out.push(`  ${dim("value       ")}  ${verdictLine(r.value)}`);
+  out.push(`  ${dim("value       ")}  ${verdictLine(r)}`);
+  out.push(`  ${dim("tier        ")}  ${tierLabel(r.tier)}`);
   out.push(
     `  ${dim("winning rule")}  ${r.winningRule ? cyan(r.winningRule) : dim("—")}`,
   );
   if (r.defeatedRules.length) {
     out.push(`  ${dim("defeated    ")}  ${yellow(r.defeatedRules.join(", "))}`);
+  }
+  if (r.undetermined) {
+    out.push(`  ${dim("reason      ")}  ${yellow(r.undetermined.reason)}`);
+    out.push(`  ${dim("detail      ")}  ${r.undetermined.detail}`);
+    if (r.undetermined.implicates.length) {
+      out.push(
+        `  ${dim("implicates  ")}  ${r.undetermined.implicates.join(", ")}`,
+      );
+    }
   }
   if (r.authorities.length) {
     out.push(`  ${dim("authorities ")}`);
@@ -105,11 +120,93 @@ function sectionHeader(s: string): string {
   );
 }
 
-function verdictLine(v: Value): string {
-  if (v.kind === "bool") {
-    return v.value ? green(bold("TRUE")) : red(bold("FALSE"));
+function verdictLine(r: EvalResult): string {
+  switch (r.verdict) {
+    case "true":
+      return green(bold("TRUE"));
+    case "false":
+      return red(bold("FALSE"));
+    case "undetermined":
+      return yellow(bold("UNDETERMINED"));
   }
-  return formatValue(v);
+}
+
+function tierLabel(tier: EvalResult["tier"]): string {
+  switch (tier) {
+    case "advisory":
+      return dim("advisory");
+    case "review":
+      return yellow("review");
+    case "filing":
+      return red(bold("filing"));
+  }
+}
+
+/**
+ * Render a `SimulateResult` as a sample matrix + boundary list. The matrix
+ * groups by the first axis (one row per value), with later axes flattened
+ * into per-cell columns; boundaries are listed below in the order they
+ * occurred in the sweep.
+ */
+export function renderSimulate(r: SimulateResult): string {
+  const out: string[] = [];
+  out.push(sectionHeader("SIMULATE"));
+  out.push(`  ${dim("target")}  ${cyan(r.target)}`);
+  out.push(`  ${dim("as of ")}  ${r.asOf}`);
+  out.push(
+    `  ${dim("axes  ")}  ${r.axes.map((a) => a.path.join(".")).join(" × ") || dim("(none)")}`,
+  );
+  out.push(`  ${dim("samples")} ${r.samples.length}`);
+
+  out.push("");
+  out.push(sectionHeader("SAMPLES"));
+  for (const s of r.samples) {
+    const perts = s.perturbations
+      .map((p) => `${dim(p.path.join("."))}=${formatValue(p.value)}`)
+      .join("  ");
+    const verdictText = sampleVerdict(s.verdict);
+    const winning = s.winningRule ? `  ${dim("→")} ${cyan(s.winningRule)}` : "";
+    out.push(`  ${verdictText}  ${perts}${winning}`);
+    if (s.undetermined) {
+      out.push(`      ${dim("reason")} ${yellow(s.undetermined.reason)}`);
+    }
+  }
+
+  if (r.boundaries.length) {
+    out.push("");
+    out.push(sectionHeader("BOUNDARIES"));
+    for (const b of r.boundaries) {
+      const path = bold(b.path.join("."));
+      const from = `${formatValue(b.flip.from.value)}/${sampleVerdict(b.flip.from.verdict)}`;
+      const to = `${formatValue(b.flip.to.value)}/${sampleVerdict(b.flip.to.verdict)}`;
+      const constants =
+        b.holdingConstant.length > 0
+          ? "  " +
+            dim("(holding ") +
+            b.holdingConstant
+              .map((c) => `${c.path.join(".")}=${formatValue(c.value)}`)
+              .join(", ") +
+            dim(")")
+          : "";
+      out.push(`  ${path}  ${from}  ${dim("→")}  ${to}${constants}`);
+    }
+  } else {
+    out.push("");
+    out.push(`  ${dim("no decision boundaries detected in this sweep")}`);
+  }
+
+  return out.join("\n");
+}
+
+function sampleVerdict(v: EvalResult["verdict"]): string {
+  switch (v) {
+    case "true":
+      return green("✓ true ");
+    case "false":
+      return red("✗ false");
+    case "undetermined":
+      return yellow("? undet");
+  }
 }
 
 function formatValue(v: Value): string {

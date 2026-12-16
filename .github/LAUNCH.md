@@ -195,7 +195,7 @@ It's called Nomos — νόμος, /ˈnomos/, Greek for law, custom, rule. Yes, y
 
 It's basic. It works at scale. Here it is: https://lnkd.in/egi9_fWR
 
-Why I built it: I work at Hock, deep in legal tech every day. I kept running into the same wall — LLMs are great at reading contracts, terrible at reasoning with rules. Rule engines are great at reasoning, terrible at reading contracts. Nobody was putting them together the right way.
+Why I built it: I work at HAQQ (haqq.ai), deep in legal tech every day. I kept running into the same wall — LLMs are great at reading contracts, terrible at reasoning with rules. Rule engines are great at reasoning, terrible at reading contracts. Nobody was putting them together the right way.
 
 So I spent a few evenings trying. You write typed rules. The LLM pulls facts out of a contract. When two rules contradict — a consumer law vs a labour law — Nomos picks a winner and shows its work, with citations back to statutes.
 

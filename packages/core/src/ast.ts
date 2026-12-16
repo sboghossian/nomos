@@ -34,7 +34,8 @@ export type Declaration =
   | RuleDecl
   | FactDecl
   | QueryDecl
-  | PredicateDecl;
+  | PredicateDecl
+  | SimulateDecl;
 
 /**
  * A user-defined predicate — a named boolean function of one argument.
@@ -91,6 +92,22 @@ export interface GenericType extends Node {
 }
 
 // ─── Rules ─────────────────────────────────────────────────────────────────
+
+/**
+ * Action tier — encodes the reversibility / blast-radius of acting on a
+ * verdict. The language doesn't take actions itself; this is a typed signal
+ * for the host (agent, CLI, CI gate) to escalate verification accordingly.
+ *
+ *   - `advisory` — informational, no host action expected.
+ *   - `review`   — surface to a human before any downstream action.
+ *   - `filing`   — actionable in a high-stakes channel (court, regulator,
+ *                  external counter-party); requires explicit human sign-off.
+ *
+ * Tiers compose by max: a verdict's effective tier is the highest among the
+ * winning rule's tier and the query's tier.
+ */
+export type Tier = "advisory" | "review" | "filing";
+
 export interface RuleDecl extends Node {
   kind: "RuleDecl";
   name: string;
@@ -104,6 +121,8 @@ export interface RuleDecl extends Node {
   defeats: string[];
   /** `when <expr>` — guard clause */
   when: Expression | null;
+  /** Action tier: `tier advisory|review|filing`. Null = advisory by default. */
+  tier: Tier | null;
   /** body: requires-clauses and authority declarations */
   requires: Expression[];
   authorities: AuthorityRef[];
@@ -155,6 +174,41 @@ export interface QueryDecl extends Node {
   expression: Expression;
   /** `as of <date>` — temporal query pin */
   asOf: string | null;
+  /** Action tier override at the query site (max-composes with rule tier). */
+  tier: Tier | null;
+}
+
+// ─── Simulate (counterfactual replay) ──────────────────────────────────────
+
+/**
+ * A counterfactual replay block — runs a query (target rule) repeatedly while
+ * sweeping one or more fact paths across explicit value sets.
+ *
+ *   simulate non_compete_enforceable as of 2026-04-18
+ *     vary clause.duration in [12, 18, 24, 25, 30]
+ *     vary clause.compensation_pct in [0.20, 0.30, 0.40]
+ *
+ * Multiple `vary` axes form a Cartesian product. The result reports each
+ * sample's verdict and, where two adjacent samples on a single axis differ,
+ * the boundary that flipped them — the "decision frontier" for that rule.
+ *
+ * Counterfactual replay is Nomos's response to "LLMs can't reason about
+ * causation." We don't ask the LLM; we sweep the resolver and report the
+ * decision boundaries directly.
+ */
+export interface SimulateDecl extends Node {
+  kind: "SimulateDecl";
+  target: string;
+  asOf: string | null;
+  axes: SimulateAxis[];
+}
+
+export interface SimulateAxis extends Node {
+  kind: "SimulateAxis";
+  /** Dotted path into a fact, e.g. `clause.duration` or `party.role`. */
+  path: string[];
+  /** Concrete values to sweep across (numbers, strings, bools). */
+  values: Expression[];
 }
 
 // ─── Expressions ───────────────────────────────────────────────────────────
@@ -171,7 +225,8 @@ export type Expression =
   | BinaryExpr
   | UnaryExpr
   | ExtractExpr
-  | IsExpr;
+  | IsExpr
+  | PrecedentsExpr;
 
 export interface NumberLit extends Node {
   kind: "NumberLit";
@@ -275,4 +330,26 @@ export interface IsExpr extends Node {
   kind: "IsExpr";
   subject: Expression;
   predicate: string;
+}
+
+/**
+ * `precedents_like(<ruleName>, <factsExpr>) using corpus("cass_soc")`
+ *
+ * Retrieves analogous decided cases from a host-injected corpus. Returns a
+ * list of `{source, primary, date, similarity}` objects ranked by similarity.
+ * Without a corpus resolver bound in `Env`, evaluates to an empty list — the
+ * mirror of how `extract<T>` returns null without an LLM bound.
+ *
+ * This is Nomos's domain-shaped world model: not physics, but a corpus.
+ * Threads "weight of authority" alongside the static `authority:` declarations
+ * so downstream consumers can weigh both citations and analogies.
+ */
+export interface PrecedentsExpr extends Node {
+  kind: "PrecedentsExpr";
+  /** The rule name whose facts/elements are being matched. */
+  ruleName: string;
+  /** The facts expression — typically a fact identifier like `clause` or `party`. */
+  facts: Expression;
+  /** Corpus name passed to `using corpus("...")`. Null if omitted. */
+  corpus: string | null;
 }
